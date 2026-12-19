@@ -61,7 +61,9 @@
 .bar{position:fixed;top:0;left:0;right:0;height:${BAR}px;display:flex;align-items:center;gap:2px;padding:0 4px;background:#fff;border-bottom:1px solid #dadce0;color:#1f1f1f;direction:ltr}
 button{background:none;border:0;border-radius:50%;width:38px;height:38px;font-size:19px;color:#1f1f1f;padding:0;flex:none}
 button:active{background:#e8eaed}
-.u{flex:1;min-width:0;height:36px;border:0;border-radius:18px;background:#f1f3f4;padding:0 14px;font-size:16px;color:#1f1f1f;outline:0}
+.bar,.menu,.tabs,.dev,.banner,.toast{z-index:2147483647}
+.f{flex:1;min-width:0;display:flex}
+.u{width:100%;min-width:0;height:36px;border:0;border-radius:18px;background:#f1f3f4;padding:0 14px;font-size:16px;color:#1f1f1f;outline:0}
 .cnt{border:2px solid #5f6368;border-radius:6px;width:24px;height:24px;font-size:12px;font-weight:700;line-height:20px;text-align:center;display:inline-block}
 .menu,.tabs{position:fixed;background:#fff;color:#1f1f1f;box-shadow:0 2px 14px #0005;direction:rtl}
 .menu{top:${BAR + 2}px;right:6px;border-radius:12px;padding:6px 0;min-width:190px}
@@ -164,9 +166,9 @@ button:active{background:#e8eaed}
       on: {
         focus: () => { hideAll(); ui.url.value = isHome() ? '' : location.href; setTimeout(() => ui.url.select(), 0); },
         blur: () => setTimeout(showUrl, 0),
-        keydown: (e) => { if (e.key === 'Enter') { const v = ui.url.value; ui.url.blur(); send('go', { u: v }); } },
       },
     });
+    ui.form = h('form', { className: 'f', on: { submit: (e) => { e.preventDefault(); const v = ui.url.value; ui.url.blur(); send('go', { u: v }); } } }, ui.url);
     ui.cnt = h('span', { className: 'cnt', textContent: '1' });
     ui.menu = h('div', { className: 'menu', hidden: true },
       h('div', { textContent: '🏠  الصفحة الرئيسية', on: { click: () => { hideAll(); send('home'); } } }),
@@ -223,7 +225,7 @@ button:active{background:#e8eaed}
 
     const bar = h('div', { className: 'bar' },
       btn('←', () => history.back()), btn('→', () => history.forward()), btn('⟳', () => location.reload()),
-      ui.url,
+      ui.form,
       h('button', { on: { click: () => { ui.menu.hidden = true; ui.tabs.hidden = !ui.tabs.hidden; } } }, ui.cnt),
       btn('⋮', () => { ui.tabs.hidden = true; ui.menu.hidden = !ui.menu.hidden; }));
     root.append(bar, ui.banner, ui.tabs, ui.menu, ui.dev, ui.toast);

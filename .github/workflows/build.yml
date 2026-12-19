@@ -52,6 +52,14 @@ jobs:
           s = re.sub(r'targetSdk = \d+', 'targetSdk = 34', s)
           s = s.replace('manifestPlaceholders["usesCleartextTraffic"] = "false"', 'manifestPlaceholders["usesCleartextTraffic"] = "true"', 1)
           g.write_text(s)
+          # The template calls enableEdgeToEdge(), which draws the page under the status bar
+          # and hides the toolbar. Remove it so the page starts below the status bar.
+          for f in root.rglob('MainActivity.kt'):
+              t = f.read_text()
+              t = re.sub(r'^\s*enableEdgeToEdge\(\)\s*$', '', t, flags=re.M)
+              t = re.sub(r'^import androidx\.activity\.enableEdgeToEdge\s*$', '', t, flags=re.M)
+              f.write_text(t)
+              print(t)
           for f in root.glob('src/main/res/values*/strings.xml'):
               t = f.read_text()
               t = re.sub(r'(<string name="(?:app_name|main_activity_title)">)[^<]*(</string>)', r'\1متصفحي\2', t)
