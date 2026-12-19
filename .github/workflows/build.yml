@@ -2,508 +2,76 @@ name: Build APK
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/build.yml']
-permissions:
-  contents: write
+    paths:
+      - '.github/workflows/build.yml'
+      - 'src-tauri/**'
+      - 'frontend/**'
+      - 'package.json'
+      - 'app-icon.png'
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      MB_VERSION: ${{ github.run_number }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-node@v4
         with:
-          gradle-version: '8.7'
-      - name: Write project
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install Tauri CLI
+        run: npm install
+      - name: Set version
         run: |
-          mkdir -p app/src/main/java/com/mybrowser/app
-          cat > settings.gradle <<'FILE_END_0'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
-          rootProject.name = "MyBrowser"
-          include ":app"
-          FILE_END_0
-          cat > gradle.properties <<'FILE_END_1'
-          org.gradle.jvmargs=-Xmx2g
-          FILE_END_1
-          cat > app/build.gradle <<'FILE_END_2'
-          plugins { id "com.android.application" version "8.5.2" }
-          android {
-              namespace "com.mybrowser.app"
-              compileSdk 34
-              defaultConfig {
-                  applicationId "com.mybrowser.app"
-                  minSdk 26
-                  targetSdk 34
-                  versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1") as int)
-                  versionName "1." + (System.getenv("GITHUB_RUN_NUMBER") ?: "1")
-                  buildConfigField "String", "REPO", '"' + System.getenv("GITHUB_REPOSITORY") + '"'
-              }
-              buildFeatures { buildConfig true }
-              signingConfigs {
-                  app {
-                      storeFile file("k.p12")
-                      storeType "PKCS12"
-                      storePassword "mybrowser"
-                      keyAlias "app"
-                      keyPassword "mybrowser"
-                  }
-              }
-              buildTypes { release { signingConfig signingConfigs.app; minifyEnabled false } }
-              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
-              lint { checkReleaseBuilds false }
-          }
-          FILE_END_2
-          cat > app/src/main/AndroidManifest.xml <<'FILE_END_3'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.INTERNET" />
-              <application android:label="متصفحي" android:usesCleartextTraffic="true"
-                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
-                  <activity android:name=".MainActivity" android:exported="true"
-                      android:windowSoftInputMode="adjustResize"
-                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          FILE_END_3
-          cat > app/src/main/java/com/mybrowser/app/MainActivity.java <<'FILE_END_4'
-          package com.mybrowser.app;
-
-          import android.app.Activity;
-          import android.app.AlertDialog;
-          import android.content.Intent;
-          import android.graphics.Bitmap;
-          import android.graphics.Color;
-          import android.graphics.Typeface;
-          import android.net.Uri;
-          import android.os.Bundle;
-          import android.text.InputType;
-          import android.view.Gravity;
-          import android.view.View;
-          import android.view.ViewGroup;
-          import android.view.inputmethod.EditorInfo;
-          import android.view.inputmethod.InputMethodManager;
-          import android.webkit.*;
-          import android.widget.*;
-          import org.json.JSONArray;
-          import org.json.JSONObject;
-          import org.json.JSONTokener;
-          import java.io.ByteArrayOutputStream;
-          import java.io.InputStream;
-          import java.net.HttpURLConnection;
-          import java.net.URL;
-          import java.util.ArrayList;
-
-          public class MainActivity extends Activity {
-              static final String HOME = "https://www.google.com/";
-              static final int BLUE = Color.rgb(26, 115, 232);
-
-              class Tab {
-                  WebView web;
-                  StringBuilder log = new StringBuilder();
-              }
-
-              final ArrayList<Tab> tabs = new ArrayList<>();
-              Tab cur;
-              LinearLayout root, strip, dev;
-              FrameLayout views, full;
-              EditText url, cmd, code;
-              TextView logs;
-              ScrollView logScroll;
-              ProgressBar prog;
-              ValueCallback<Uri[]> fileCb;
-              View customView;
-              WebChromeClient.CustomViewCallback customCb;
-
-              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
-
-              Button btn(String text, Runnable action) {
-                  Button b = new Button(this);
-                  b.setText(text);
-                  b.setAllCaps(false);
-                  b.setMinWidth(0);
-                  b.setMinimumWidth(0);
-                  b.setPadding(dp(8), 0, dp(8), 0);
-                  b.setBackgroundColor(Color.TRANSPARENT);
-                  b.setTextColor(Color.rgb(31, 31, 31));
-                  b.setOnClickListener(v -> action.run());
-                  return b;
-              }
-
-              LinearLayout row() {
-                  LinearLayout l = new LinearLayout(this);
-                  l.setOrientation(LinearLayout.HORIZONTAL);
-                  l.setGravity(Gravity.CENTER_VERTICAL);
-                  return l;
-              }
-
-              @Override protected void onCreate(Bundle state) {
-                  super.onCreate(state);
-                  full = new FrameLayout(this);
-                  root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(Color.WHITE);
-                  root.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-                  full.addView(root, new FrameLayout.LayoutParams(-1, -1));
-
-                  HorizontalScrollView hs = new HorizontalScrollView(this);
-                  hs.setBackgroundColor(Color.rgb(222, 227, 233));
-                  strip = row();
-                  hs.addView(strip);
-                  root.addView(hs, new LinearLayout.LayoutParams(-1, dp(42)));
-
-                  url = new EditText(this);
-                  url.setSingleLine(true);
-                  url.setTextSize(15);
-                  url.setHint("ابحث أو اكتب رابطاً");
-                  url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-                  url.setImeOptions(EditorInfo.IME_ACTION_GO);
-                  url.setSelectAllOnFocus(true);
-                  url.setOnEditorActionListener((v, id, e) -> {
-                      cur.web.loadUrl(resolve(url.getText().toString()));
-                      ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
-                          .hideSoftInputFromWindow(url.getWindowToken(), 0);
-                      url.clearFocus();
-                      cur.web.requestFocus();
-                      return true;
-                  });
-                  root.addView(url, new LinearLayout.LayoutParams(-1, dp(48)));
-
-                  LinearLayout bar = row();
-                  LinearLayout.LayoutParams w = new LinearLayout.LayoutParams(0, dp(44), 1);
-                  bar.addView(btn("◀", () -> { if (cur.web.canGoBack()) cur.web.goBack(); }), w);
-                  bar.addView(btn("▶", () -> { if (cur.web.canGoForward()) cur.web.goForward(); }), w);
-                  bar.addView(btn("⟳", () -> cur.web.reload()), w);
-                  bar.addView(btn("⌂", () -> cur.web.loadUrl(HOME)), w);
-                  Button f12 = btn("F12", () -> {
-                      dev.setVisibility(dev.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
-                      showLog();
-                  });
-                  f12.setTextColor(BLUE);
-                  f12.setTypeface(null, Typeface.BOLD);
-                  bar.addView(f12, w);
-                  bar.addView(btn("⬆", () -> checkUpdate(true)), w);
-                  root.addView(bar);
-
-                  prog = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-                  prog.setMax(100);
-                  root.addView(prog, new LinearLayout.LayoutParams(-1, dp(3)));
-
-                  views = new FrameLayout(this);
-                  root.addView(views, new LinearLayout.LayoutParams(-1, 0, 1));
-                  buildDev();
-                  setContentView(full);
-                  newTab(HOME);
-                  checkUpdate(false);
-              }
-
-              void buildDev() {
-                  dev = new LinearLayout(this);
-                  dev.setOrientation(LinearLayout.VERTICAL);
-                  dev.setBackgroundColor(Color.rgb(241, 243, 244));
-                  dev.setVisibility(View.GONE);
-
-                  LinearLayout head = row();
-                  final LinearLayout con = new LinearLayout(this), el = new LinearLayout(this);
-                  head.addView(btn("Console", () -> { con.setVisibility(View.VISIBLE); el.setVisibility(View.GONE); }));
-                  head.addView(btn("العناصر", () -> { el.setVisibility(View.VISIBLE); con.setVisibility(View.GONE); }));
-                  head.addView(btn("مسح", () -> { cur.log.setLength(0); showLog(); }));
-                  head.addView(btn("✕", () -> dev.setVisibility(View.GONE)));
-                  dev.addView(head);
-
-                  con.setOrientation(LinearLayout.VERTICAL);
-                  logScroll = new ScrollView(this);
-                  logs = new TextView(this);
-                  logs.setTypeface(Typeface.MONOSPACE);
-                  logs.setTextSize(12);
-                  logs.setTextIsSelectable(true);
-                  logs.setPadding(dp(8), dp(4), dp(8), dp(4));
-                  logScroll.addView(logs);
-                  con.addView(logScroll, new LinearLayout.LayoutParams(-1, 0, 1));
-                  LinearLayout in = row();
-                  cmd = new EditText(this);
-                  cmd.setHint("document.title");
-                  cmd.setTextSize(13);
-                  cmd.setTypeface(Typeface.MONOSPACE);
-                  cmd.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                      | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-                  cmd.setMaxLines(3);
-                  in.addView(cmd, new LinearLayout.LayoutParams(0, -2, 1));
-                  in.addView(btn("تنفيذ", this::runJs));
-                  con.addView(in);
-                  dev.addView(con, new LinearLayout.LayoutParams(-1, 0, 1));
-
-                  el.setOrientation(LinearLayout.VERTICAL);
-                  el.setVisibility(View.GONE);
-                  LinearLayout top = row();
-                  final EditText sel = new EditText(this);
-                  sel.setText("html");
-                  sel.setSingleLine(true);
-                  sel.setTextSize(13);
-                  sel.setTypeface(Typeface.MONOSPACE);
-                  top.addView(sel, new LinearLayout.LayoutParams(0, -2, 1));
-                  top.addView(btn("عرض", () -> cur.web.evaluateJavascript(
-                      "(function(){try{var e=document.querySelector(" + JSONObject.quote(sel.getText().toString())
-                      + ");return e?e.outerHTML:'(no element matches)'}catch(x){return String(x)}})()",
-                      r -> code.setText(decode(r)))));
-                  top.addView(btn("👆 اختر", () -> {
-                      code.setText("اضغط على عنصر في الصفحة، ثم اضغط: جلب");
-                      cur.web.evaluateJavascript("(function(){window.__mbHtml=null;"
-                          + "function h(e){e.preventDefault();e.stopImmediatePropagation();"
-                          + "window.__mbHtml=e.target.outerHTML;document.removeEventListener('click',h,true)}"
-                          + "document.addEventListener('click',h,true)})()", null);
-                  }));
-                  top.addView(btn("جلب", () -> cur.web.evaluateJavascript(
-                      "window.__mbHtml||'(nothing picked yet)'", r -> code.setText(decode(r)))));
-                  el.addView(top);
-                  code = new EditText(this);
-                  code.setTypeface(Typeface.MONOSPACE);
-                  code.setTextSize(12);
-                  code.setGravity(Gravity.TOP | Gravity.LEFT);
-                  code.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                      | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-                  el.addView(code, new LinearLayout.LayoutParams(-1, 0, 1));
-                  dev.addView(el, new LinearLayout.LayoutParams(-1, 0, 1));
-
-                  root.addView(dev, new LinearLayout.LayoutParams(-1, 0, 0.9f));
-              }
-
-              String decode(String json) {
-                  try {
-                      Object o = new JSONTokener(json).nextValue();
-                      return String.valueOf(o);
-                  } catch (Exception e) { return String.valueOf(json); }
-              }
-
-              void runJs() {
-                  final String c = cmd.getText().toString().trim();
-                  if (c.isEmpty()) return;
-                  final Tab t = cur;
-                  addLog(t, "> " + c);
-                  cmd.setText("");
-                  t.web.evaluateJavascript("(function(){try{var r=(0,eval)(" + JSONObject.quote(c)
-                      + ");if(typeof r==='object'&&r!==null){try{return JSON.stringify(r,null,2)}catch(x){}}"
-                      + "return String(r)}catch(x){return '✖ '+x}})()", r -> addLog(t, "← " + decode(r)));
-              }
-
-              void addLog(Tab t, String line) {
-                  t.log.append(line).append('\n');
-                  if (t.log.length() > 100000) t.log.delete(0, t.log.length() - 80000);
-                  if (t == cur) showLog();
-              }
-
-              void showLog() {
-                  logs.setText(cur.log);
-                  logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
-              }
-
-              String resolve(String s) {
-                  s = s.trim();
-                  if (s.isEmpty()) return HOME;
-                  if (s.matches("(?i)https?://.+")) return s;
-                  if (s.matches("([\\p{L}\\p{N}-]+\\.)+\\p{L}{2,}(:\\d+)?([/?#]\\S*)?")) return "https://" + s;
-                  return "https://www.google.com/search?q=" + Uri.encode(s);
-              }
-
-              Tab makeTab() {
-                  final Tab t = new Tab();
-                  WebView w = new WebView(this);
-                  t.web = w;
-                  WebSettings s = w.getSettings();
-                  s.setJavaScriptEnabled(true);
-                  s.setDomStorageEnabled(true);
-                  s.setDatabaseEnabled(true);
-                  s.setUseWideViewPort(true);
-                  s.setLoadWithOverviewMode(true);
-                  s.setBuiltInZoomControls(true);
-                  s.setDisplayZoomControls(false);
-                  s.setSupportMultipleWindows(true);
-                  s.setAllowFileAccess(false);
-                  s.setAllowContentAccess(false);
-                  CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
-                  w.setWebViewClient(new WebViewClient() {
-                      @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
-                          Uri u = req.getUrl();
-                          String sc = String.valueOf(u.getScheme());
-                          if (sc.equals("http") || sc.equals("https")) return false;
-                          if (req.hasGesture() && (sc.equals("mailto") || sc.equals("tel") || sc.equals("market"))) external(u);
-                          return true;
-                      }
-                      @Override public void onPageStarted(WebView v, String u, Bitmap icon) {
-                          if (t == cur && !url.hasFocus()) url.setText(u);
-                      }
-                      @Override public void doUpdateVisitedHistory(WebView v, String u, boolean reload) {
-                          if (t == cur && !url.hasFocus()) url.setText(u);
-                      }
-                      @Override public void onPageFinished(WebView v, String u) { render(); }
-                  });
-                  w.setWebChromeClient(new WebChromeClient() {
-                      @Override public boolean onConsoleMessage(ConsoleMessage m) {
-                          addLog(t, "[" + m.messageLevel() + "] " + m.message() + "  (line " + m.lineNumber() + ")");
-                          return true;
-                      }
-                      @Override public void onProgressChanged(WebView v, int p) {
-                          if (t != cur) return;
-                          prog.setProgress(p);
-                          prog.setVisibility(p == 100 ? View.INVISIBLE : View.VISIBLE);
-                      }
-                      @Override public void onReceivedTitle(WebView v, String title) { render(); }
-                      @Override public boolean onCreateWindow(WebView v, boolean dialog, boolean gesture, android.os.Message msg) {
-                          if (!gesture) return false;
-                          Tab n = makeTab();
-                          select(n);
-                          ((WebView.WebViewTransport) msg.obj).setWebView(n.web);
-                          msg.sendToTarget();
-                          return true;
-                      }
-                      @Override public void onCloseWindow(WebView v) { closeTab(t); }
-                      @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
-                          if (fileCb != null) fileCb.onReceiveValue(null);
-                          fileCb = cb;
-                          try { startActivityForResult(p.createIntent(), 7); }
-                          catch (Exception e) { fileCb = null; return false; }
-                          return true;
-                      }
-                      @Override public void onShowCustomView(View view, CustomViewCallback cb) {
-                          if (customView != null) { cb.onCustomViewHidden(); return; }
-                          customView = view;
-                          customCb = cb;
-                          root.setVisibility(View.GONE);
-                          full.addView(view, new FrameLayout.LayoutParams(-1, -1));
-                      }
-                      @Override public void onHideCustomView() { exitFullscreen(); }
-                  });
-                  w.setDownloadListener((u, agent, disp, mime, len) -> external(Uri.parse(u)));
-                  tabs.add(t);
-                  views.addView(w, new FrameLayout.LayoutParams(-1, -1));
-                  return t;
-              }
-
-              void exitFullscreen() {
-                  if (customView == null) return;
-                  full.removeView(customView);
-                  customView = null;
-                  root.setVisibility(View.VISIBLE);
-                  customCb.onCustomViewHidden();
-              }
-
-              void external(Uri u) {
-                  try { startActivity(new Intent(Intent.ACTION_VIEW, u)); }
-                  catch (Exception e) { Toast.makeText(this, "لا يمكن فتح هذا الرابط", Toast.LENGTH_SHORT).show(); }
-              }
-
-              void newTab(String u) {
-                  Tab t = makeTab();
-                  select(t);
-                  t.web.loadUrl(u);
-              }
-
-              void select(Tab t) {
-                  cur = t;
-                  for (Tab x : tabs) x.web.setVisibility(x == t ? View.VISIBLE : View.GONE);
-                  url.clearFocus();
-                  url.setText(t.web.getUrl());
-                  prog.setVisibility(View.INVISIBLE);
-                  showLog();
-                  render();
-              }
-
-              void closeTab(Tab t) {
-                  int i = tabs.indexOf(t);
-                  if (i < 0) return;
-                  tabs.remove(i);
-                  views.removeView(t.web);
-                  t.web.destroy();
-                  if (tabs.isEmpty()) newTab(HOME);
-                  else select(cur == t ? tabs.get(Math.min(i, tabs.size() - 1)) : cur);
-              }
-
-              void render() {
-                  strip.removeAllViews();
-                  for (final Tab t : tabs) {
-                      LinearLayout box = row();
-                      box.setBackgroundColor(t == cur ? Color.WHITE : Color.TRANSPARENT);
-                      String title = t.web.getTitle();
-                      if (title == null || title.isEmpty()) title = "تبويب جديد";
-                      if (title.length() > 16) title = title.substring(0, 16) + "…";
-                      box.addView(btn(title, () -> select(t)));
-                      box.addView(btn("✕", () -> closeTab(t)));
-                      strip.addView(box, new LinearLayout.LayoutParams(-2, -1));
-                  }
-                  strip.addView(btn("＋", () -> newTab(HOME)), new LinearLayout.LayoutParams(dp(48), -1));
-              }
-
-              void checkUpdate(final boolean manual) {
-                  new Thread(() -> {
-                      try {
-                          HttpURLConnection c = (HttpURLConnection) new URL(
-                              "https://api.github.com/repos/" + BuildConfig.REPO + "/releases/latest").openConnection();
-                          c.setConnectTimeout(10000);
-                          c.setReadTimeout(10000);
-                          if (c.getResponseCode() != 200) throw new Exception("HTTP " + c.getResponseCode());
-                          ByteArrayOutputStream out = new ByteArrayOutputStream();
-                          try (InputStream is = c.getInputStream()) {
-                              byte[] buf = new byte[8192];
-                              for (int n; (n = is.read(buf)) > 0; ) out.write(buf, 0, n);
-                          }
-                          JSONObject rel = new JSONObject(out.toString("UTF-8"));
-                          int latest = Integer.parseInt(rel.getString("tag_name").replaceAll("\\D", ""));
-                          String apk = null;
-                          JSONArray assets = rel.getJSONArray("assets");
-                          for (int i = 0; i < assets.length(); i++) {
-                              JSONObject a = assets.getJSONObject(i);
-                              if (a.getString("name").endsWith(".apk")) apk = a.getString("browser_download_url");
-                          }
-                          final String link = apk;
-                          if (link != null && latest > BuildConfig.VERSION_CODE) runOnUiThread(() -> {
-                              if (isFinishing() || isDestroyed()) return;
-                              new AlertDialog.Builder(this)
-                                  .setTitle("يوجد تحديث جديد 🎉")
-                                  .setMessage("نسختك: " + BuildConfig.VERSION_CODE + "\nالنسخة الجديدة: " + latest)
-                                  .setPositiveButton("تحديث", (d, x) -> external(Uri.parse(link)))
-                                  .setNegativeButton("لاحقاً", null)
-                                  .show();
-                          });
-                          else if (manual) toast("أنت على آخر نسخة (" + BuildConfig.VERSION_CODE + ")");
-                      } catch (Exception e) {
-                          if (manual) toast("تعذر فحص التحديث: " + e.getMessage());
-                      }
-                  }).start();
-              }
-
-              void toast(String m) {
-                  runOnUiThread(() -> Toast.makeText(this, m, Toast.LENGTH_LONG).show());
-              }
-
-              @Override protected void onActivityResult(int req, int res, Intent data) {
-                  if (req == 7 && fileCb != null) {
-                      fileCb.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
-                      fileCb = null;
-                  }
-              }
-
-              @Override public void onBackPressed() {
-                  if (customView != null) exitFullscreen();
-                  else if (dev.getVisibility() == View.VISIBLE) dev.setVisibility(View.GONE);
-                  else if (cur.web.canGoBack()) cur.web.goBack();
-                  else if (tabs.size() > 1) closeTab(cur);
-                  else super.onBackPressed();
-              }
-          }
-          FILE_END_4
-          echo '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' | base64 -d > app/k.p12
-      - name: Build
-        run: gradle :app:assembleRelease --no-daemon
-      - name: Publish update
+          jq ".version=\"1.${{ github.run_number }}.0\" | .bundle.android.versionCode=${{ github.run_number }}" src-tauri/tauri.conf.json > /tmp/conf.json
+          mv /tmp/conf.json src-tauri/tauri.conf.json
+      - name: Make icons
+        run: npx tauri icon app-icon.png
+      - name: Create Android project
+        run: |
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          NDK_HOME="$ANDROID_NDK_LATEST_HOME" npx tauri android init --ci
+      - name: Patch Android project
+        run: |
+          python3 - <<'PY'
+          import re, pathlib
+          root = pathlib.Path('src-tauri/gen/android/app')
+          g = root / 'build.gradle.kts'
+          s = g.read_text()
+          s = re.sub(r'targetSdk = \d+', 'targetSdk = 34', s)
+          s = s.replace('manifestPlaceholders["usesCleartextTraffic"] = "false"', 'manifestPlaceholders["usesCleartextTraffic"] = "true"', 1)
+          g.write_text(s)
+          for f in root.glob('src/main/res/values*/strings.xml'):
+              t = f.read_text()
+              t = re.sub(r'(<string name="(?:app_name|main_activity_title)">)[^<]*(</string>)', r'\1متصفحي\2', t)
+              f.write_text(t)
+          PY
+          grep -n "targetSdk\|usesCleartext" src-tauri/gen/android/app/build.gradle.kts
+          cat src-tauri/gen/android/app/src/main/res/values/strings.xml
+      - name: Build APK
+        run: npx tauri android build --apk --target aarch64 --ci
+      - name: Sign APK
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          UNSIGNED=$(find src-tauri/gen/android/app/build/outputs/apk -name '*unsigned*.apk' | head -1)
+          echo "Unsigned: $UNSIGNED"
+          "$BT/zipalign" -p -f 4 "$UNSIGNED" aligned.apk
+          "$BT/apksigner" sign --ks signing/k.p12 --ks-pass pass:mybrowser --key-pass pass:mybrowser --out MyBrowser.apk aligned.apk
+          "$BT/apksigner" verify --print-certs MyBrowser.apk | head -3
+          ls -l MyBrowser.apk
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk MyBrowser.apk
-          gh release create "v$GITHUB_RUN_NUMBER" MyBrowser.apk --repo "$GITHUB_REPOSITORY" --title "MyBrowser 1.$GITHUB_RUN_NUMBER" --notes "Version 1.$GITHUB_RUN_NUMBER" --latest
+          gh release create "v$GITHUB_RUN_NUMBER" MyBrowser.apk --repo "$GITHUB_REPOSITORY" --title "MyBrowser 1.$GITHUB_RUN_NUMBER (Rust)" --notes "Version $GITHUB_RUN_NUMBER, rebuilt in Rust with Tauri" --latest

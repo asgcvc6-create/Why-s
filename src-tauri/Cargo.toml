@@ -1,0 +1,24 @@
+[package]
+name = "mybrowser"
+version = "1.0.0"
+edition = "2021"
+description = "My own mobile web browser, written in Rust"
+
+[lib]
+name = "mybrowser_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = "2"
+tauri-plugin-opener = "2"
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+panic = "abort"
