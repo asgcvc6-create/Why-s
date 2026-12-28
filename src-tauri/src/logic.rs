@@ -65,6 +65,27 @@ pub fn resolve(input: &str) -> String {
     format!("{SEARCH}{}", encode(t))
 }
 
+/// Accepts a link handed over by another app: plain http(s) only.
+pub fn incoming_url(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    let lower = t.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"))?;
+    if rest.is_empty() || rest.starts_with('/') || t.len() > 8192 || t.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    Some(t.to_string())
+}
+
+/// Accepts only the three known theme names.
+pub fn theme_name(v: &str) -> Option<&'static str> {
+    match v {
+        "light" => Some("light"),
+        "dark" => Some("dark"),
+        "system" => Some("system"),
+        _ => None,
+    }
+}
+
 /// Host name of a URL without `www.`, port or credentials.
 pub fn host_of(url: &str) -> String {
     let rest = url.split_once("://").map(|x| x.1).unwrap_or(url);
@@ -173,6 +194,27 @@ mod tests {
         assert_eq!(resolve("a.b"), "https://www.google.com/search?q=a.b");
         assert_eq!(resolve("مرحبا"), "https://www.google.com/search?q=%D9%85%D8%B1%D8%AD%D8%A8%D8%A7");
         assert_eq!(resolve("1+1=2"), "https://www.google.com/search?q=1%2B1%3D2");
+    }
+
+    #[test]
+    fn incoming_links() {
+        assert_eq!(incoming_url("https://example.com/a?b=1"), Some("https://example.com/a?b=1".into()));
+        assert_eq!(incoming_url("  HTTP://x.org "), Some("HTTP://x.org".into()));
+        assert_eq!(incoming_url("javascript:alert(1)"), None);
+        assert_eq!(incoming_url("intent://x#Intent;end"), None);
+        assert_eq!(incoming_url("file:///sdcard/x.html"), None);
+        assert_eq!(incoming_url("https://"), None);
+        assert_eq!(incoming_url("https:///x"), None);
+        assert_eq!(incoming_url("https://a.b/x y"), None);
+        assert_eq!(incoming_url(""), None);
+    }
+
+    #[test]
+    fn themes() {
+        assert_eq!(theme_name("dark"), Some("dark"));
+        assert_eq!(theme_name("system"), Some("system"));
+        assert_eq!(theme_name("</script>"), None);
+        assert_eq!(theme_name(""), None);
     }
 
     #[test]

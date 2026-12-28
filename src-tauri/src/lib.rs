@@ -1,6 +1,6 @@
 mod logic;
 
-use logic::{resolve, title_of, Tabs, HOME};
+use logic::{incoming_url, resolve, theme_name, title_of, Tabs, HOME};
 use std::{
     collections::{hash_map::RandomState, HashMap},
     fs,
@@ -29,9 +29,71 @@ struct Shared {
     tabs: Mutex<Tabs>,
     /// Secret that proves a command came from our own toolbar and not from a website.
     nonce: String,
+    /// Toolbar script; `__THEME__` is filled in each time it is injected.
     script: String,
+    theme: Mutex<String>,
     update_url: Mutex<Option<String>>,
     file: PathBuf,
+}
+
+/// Links sent by other apps can arrive before the window exists, so they wait here.
+struct Inbox {
+    app: Option<AppHandle>,
+    pending: Vec<String>,
+}
+static INBOX: Mutex<Inbox> = Mutex::new(Inbox { app: None, pending: Vec::new() });
+
+/// Opens a link from another app in a new tab (or in the current one when the tab limit is reached).
+fn open_in_new_tab(app: &AppHandle, url: &str) {
+    let st = app.state::<Shared>();
+    {
+        let mut t = st.tabs.lock().unwrap();
+        t.open_new();
+        t.set_current(url.to_string());
+    }
+    save(&st);
+    go_to(app, url);
+}
+
+#[allow(dead_code)] // only called from the Android entry point below
+fn incoming(raw: &str) {
+    let Some(url) = incoming_url(raw) else { return };
+    let app = {
+        let mut inbox = INBOX.lock().unwrap();
+        match inbox.app.clone() {
+            Some(app) => app,
+            None => {
+                inbox.pending.push(url);
+                return;
+            }
+        }
+    };
+    open_in_new_tab(&app, &url);
+}
+
+fn attach_inbox(app: &AppHandle) {
+    let pending = {
+        let mut inbox = INBOX.lock().unwrap();
+        inbox.app = Some(app.clone());
+        std::mem::take(&mut inbox.pending)
+    };
+    for url in pending {
+        open_in_new_tab(app, &url);
+    }
+}
+
+/// Called from `MainActivity` when another app asks us to open a link.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_mybrowser_app_MainActivity_nativeOpenUrl<'local>(
+    mut env: jni::JNIEnv<'local>,
+    _this: jni::objects::JObject<'local>,
+    url: jni::objects::JString<'local>,
+) {
+    if let Ok(s) = env.get_string(&url) {
+        let s = s.to_string_lossy().to_string();
+        std::thread::spawn(move || incoming(&s));
+    }
 }
 
 fn current_version() -> u32 {
@@ -64,7 +126,8 @@ fn norm(u: &Url) -> Option<String> {
 
 fn save(st: &Shared) {
     let t = st.tabs.lock().unwrap();
-    let v = serde_json::json!({ "urls": t.urls, "active": t.active });
+    let theme = st.theme.lock().unwrap().clone();
+    let v = serde_json::json!({ "urls": t.urls, "active": t.active, "theme": theme });
     let _ = fs::write(&st.file, v.to_string());
 }
 
@@ -81,6 +144,18 @@ fn load(file: &PathBuf) -> Tabs {
             Some(Tabs::from_parts(urls, v["active"].as_u64().unwrap_or(0) as usize))
         })
         .unwrap_or_else(Tabs::new)
+}
+
+fn load_theme(file: &PathBuf) -> String {
+    fs::read_to_string(file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["theme"].as_str().and_then(theme_name).map(String::from))
+        .unwrap_or_else(|| "system".to_string())
+}
+
+fn script_for(st: &Shared) -> String {
+    st.script.replace("__THEME__", &st.theme.lock().unwrap())
 }
 
 fn eval(app: &AppHandle, js: String) {
@@ -104,6 +179,7 @@ fn push_state(app: &AppHandle) {
         serde_json::json!({
             "tabs": t.urls.iter().map(|u| serde_json::json!({ "url": u, "title": title_of(u) })).collect::<Vec<_>>(),
             "active": t.active,
+            "theme": st.theme.lock().unwrap().clone(),
             "version": current_version(),
         })
         .to_string()
@@ -225,6 +301,13 @@ fn command(app: &AppHandle, url: &Url) {
                 push_state(app);
             }
         }
+        "theme" => {
+            if let Some(name) = theme_name(&arg("v")) {
+                *st.theme.lock().unwrap() = name.to_string();
+                save(&st);
+                push_state(app);
+            }
+        }
         "update" => check_update(app, true),
         "install" => {
             let link = st.update_url.lock().unwrap().clone();
@@ -248,7 +331,7 @@ fn page_event(app: &AppHandle, url: &Url, finished: bool) {
         save(&st);
     }
     // Make sure the toolbar exists in this document (the script ignores repeats).
-    eval(app, st.script.clone());
+    eval(app, script_for(&st));
     if finished {
         push_state(app);
     }
@@ -263,13 +346,16 @@ pub fn run() {
             fs::create_dir_all(&dir)?;
             let file = dir.join("session.json");
             let tabs = load(&file);
+            let theme = load_theme(&file);
             let start = tabs.current().to_string();
             let nonce = random_nonce();
             let script = OVERLAY.replace("__NONCE__", &nonce);
+            let first_script = script.replace("__THEME__", &theme);
             app.manage(Shared {
                 tabs: Mutex::new(tabs),
                 nonce,
-                script: script.clone(),
+                script,
+                theme: Mutex::new(theme),
                 update_url: Mutex::new(None),
                 file,
             });
@@ -284,7 +370,7 @@ pub fn run() {
             let loaded = handle.clone();
             WebviewWindowBuilder::new(app, "main", first)
                 .user_agent(USER_AGENT)
-                .initialization_script(script)
+                .initialization_script(first_script)
                 .on_navigation(move |u| match u.scheme() {
                     "mb" => {
                         let (a, u) = (nav.clone(), u.clone());
@@ -301,6 +387,7 @@ pub fn run() {
                     page_event(&loaded, p.url(), matches!(p.event(), PageLoadEvent::Finished));
                 })
                 .build()?;
+            attach_inbox(&handle);
             check_update(&handle, false);
             Ok(())
         })
